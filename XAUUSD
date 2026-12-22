@@ -1,0 +1,126 @@
+
+#property strict
+#property version "1.00"
+
+#include <Trade/Trade.mqh>
+CTrade trade;
+
+input double RiskPercent = 2.0;
+input int FastEMA = 50;
+input int SlowEMA = 200;
+input int RSIPeriod = 14;
+input int ATRPeriod = 14;
+input double ATRMultiplier = 2.0;
+input double RewardRatio = 2.0;
+input ulong MagicNumber = 20261222;
+
+int emaFastHandle, emaSlowHandle;
+int rsiHandle, atrHandle;
+datetime lastBar = 0;
+
+int OnInit()
+{
+   trade.SetExpertMagicNumber(MagicNumber);
+   trade.SetDeviationInPoints(30);
+
+   emaFastHandle = iMA(_Symbol, PERIOD_M5, FastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   emaSlowHandle = iMA(_Symbol, PERIOD_M5, SlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+   rsiHandle = iRSI(_Symbol, PERIOD_M5, RSIPeriod, PRICE_CLOSE);
+   atrHandle = iATR(_Symbol, PERIOD_M5, ATRPeriod);
+
+   if(emaFastHandle == INVALID_HANDLE ||
+      emaSlowHandle == INVALID_HANDLE ||
+      rsiHandle == INVALID_HANDLE ||
+      atrHandle == INVALID_HANDLE)
+      return INIT_FAILED;
+
+   return INIT_SUCCEEDED;
+}
+
+void OnDeinit(const int reason)
+{
+   IndicatorRelease(emaFastHandle);
+   IndicatorRelease(emaSlowHandle);
+   IndicatorRelease(rsiHandle);
+   IndicatorRelease(atrHandle);
+}
+
+double CalculateLot(double entry, double sl, ENUM_ORDER_TYPE type)
+{
+   double riskMoney = AccountInfoDouble(ACCOUNT_EQUITY) * RiskPercent / 100.0;
+   double loss = 0;
+
+   if(!OrderCalcProfit(type, _Symbol, 1.0, entry, sl, loss))
+      return 0;
+
+   loss = MathAbs(loss);
+   if(loss <= 0) return 0;
+
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double maxLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+
+   if(step <= 0) return 0;
+
+   double lot = riskMoney / loss;
+   lot = MathMin(lot, maxLot);
+   lot = MathFloor(lot / step) * step;
+
+   if(lot < minLot) return 0;
+
+   return NormalizeDouble(lot, 3);
+}
+
+void OnTick()
+{
+   datetime bar = iTime(_Symbol, PERIOD_M5, 0);
+   if(bar == 0 || bar == lastBar) return;
+   lastBar = bar;
+
+   if(PositionSelect(_Symbol)) return;
+
+   double fast[], slow[], rsi[], atr[];
+   MqlRates candle[];
+
+   ArraySetAsSeries(fast, true);
+   ArraySetAsSeries(slow, true);
+   ArraySetAsSeries(rsi, true);
+   ArraySetAsSeries(atr, true);
+   ArraySetAsSeries(candle, true);
+
+   if(CopyBuffer(emaFastHandle, 0, 1, 1, fast) != 1) return;
+   if(CopyBuffer(emaSlowHandle, 0, 1, 1, slow) != 1) return;
+   if(CopyBuffer(rsiHandle, 0, 1, 1, rsi) != 1) return;
+   if(CopyBuffer(atrHandle, 0, 1, 1, atr) != 1) return;
+   if(CopyRates(_Symbol, PERIOD_M5, 1, 1, candle) != 1) return;
+
+   if(atr[0] <= 0) return;
+
+   MqlTick tick;
+   if(!SymbolInfoTick(_Symbol, tick)) return;
+
+   double distance = atr[0] * ATRMultiplier;
+
+   if(fast[0] > slow[0] && rsi[0] > 55 &&
+      candle[0].close > candle[0].open)
+   {
+      double entry = tick.ask;
+      double sl = entry - distance;
+      double tp = entry + distance * RewardRatio;
+      double lot = CalculateLot(entry, sl, ORDER_TYPE_BUY);
+
+      if(lot > 0)
+         trade.Buy(lot, _Symbol, 0, sl, tp, "AUTO BUY");
+   }
+   else if(fast[0] < slow[0] && rsi[0] < 45 &&
+           candle[0].close < candle[0].open)
+   {
+      double entry = tick.bid;
+      double sl = entry + distance;
+      double tp = entry - distance * RewardRatio;
+      double lot = CalculateLot(entry, sl, ORDER_TYPE_SELL);
+
+      if(lot > 0)
+         trade.Sell(lot, _Symbol, 0, sl, tp, "AUTO SELL");
+   }
+}
